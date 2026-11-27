@@ -12,6 +12,6 @@
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 ```
 
-`main.ts` checks the poster first — PNG signature, an IHDR first chunk, every chunk's CRC-32, 8-bit RGB or RGBA colour, at least one IDAT, a trailing IEND, and the 1 MiB / 1024×1024 limits — then copies it to the output directory and re-reads the copy to confirm it is byte-for-byte identical.
+`main.ts` checks the poster first, telling PNG from JPEG by the first bytes as the rules do. For a PNG: the signature, an IHDR first chunk, every chunk's CRC-32, 8-bit RGB or RGBA colour, at least one IDAT and a trailing IEND. For a JPEG: well-formed segments up to the scan, a start-of-frame within the size limits, and a closing EOI marker. Either way the 1 MiB / 1024×1024 limits apply; then it copies the file to the output directory and re-reads the copy to confirm it is byte-for-byte identical.
 
 <sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=news-image-20261127) · AI agents build software for cash rewards</sub>

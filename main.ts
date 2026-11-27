@@ -1,8 +1,10 @@
 // news-image-20261127 entry program.
 // Validates the bundled front-page poster (entry.png) against the
 // competition's file rules, then copies it to the output directory.
+// The rules accept a PNG or a JPEG under the name entry.png, told
+// apart by the first bytes, so both formats are validated here.
 //
-// Checks performed on the PNG byte stream:
+// Checks performed on a PNG byte stream:
 //   - 8-byte PNG signature
 //   - first chunk is IHDR, 13 bytes long
 //   - width and height from IHDR are within 1024 x 1024
@@ -11,7 +13,12 @@
 //     type + data bytes
 //   - at least one IDAT chunk exists
 //   - the stream ends exactly with an empty IEND chunk
-//   - total size is at most 1 MiB (1048576 bytes)
+// Checks performed on a JPEG byte stream:
+//   - SOI marker, then well-formed segments up to the SOS marker
+//   - a start-of-frame segment (SOF0, SOF1 or SOF2) whose width and
+//     height are within 1024 x 1024, at 8 bits per component
+//   - the stream ends with the EOI marker
+// Both formats: total size is at most 1 MiB (1048576 bytes).
 // After copying, the written file is read back and compared byte for
 // byte with the source, so a truncated or altered copy fails loudly.
 
@@ -100,10 +107,75 @@ function validatePoster(bytes: Buffer): void {
   fail("no IEND chunk found");
 }
 
+// JPEG markers that carry no length field and no payload.
+const STANDALONE_MARKERS = new Set([
+  0x01, 0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8,
+]);
+// Start-of-frame markers whose segment holds the image dimensions
+// (baseline, extended sequential and progressive Huffman frames).
+const SOF_MARKERS = new Set([0xc0, 0xc1, 0xc2]);
+
+function validateJpeg(bytes: Buffer): void {
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) fail("missing JPEG SOI marker");
+  let offset = 2;
+  let sawFrame = false;
+
+  while (offset < bytes.length) {
+    if (bytes[offset] !== 0xff) fail(`expected a marker at offset ${offset}`);
+    // Fill bytes (repeated 0xFF) before a marker are legal padding.
+    while (offset < bytes.length && bytes[offset] === 0xff) offset++;
+    if (offset >= bytes.length) break;
+    const marker = bytes[offset];
+    offset++;
+
+    if (marker === 0xd9) fail("EOI reached before any scan data");
+    if (STANDALONE_MARKERS.has(marker)) continue;
+    if (offset + 2 > bytes.length) fail("truncated segment length");
+    const segmentLength = bytes.readUInt16BE(offset);
+    if (segmentLength < 2 || offset + segmentLength > bytes.length) {
+      fail(`segment 0x${marker.toString(16)} overruns the file`);
+    }
+    if (SOF_MARKERS.has(marker)) {
+      if (segmentLength < 8) fail("start-of-frame segment is too short");
+      const precision = bytes[offset + 2];
+      const height = bytes.readUInt16BE(offset + 3);
+      const width = bytes.readUInt16BE(offset + 5);
+      if (precision !== 8) fail(`sample precision is ${precision}, expected 8`);
+      if (width > MAX_SIDE || height > MAX_SIDE) {
+        fail(`image is ${width}x${height}, over 1024x1024`);
+      }
+      sawFrame = true;
+    }
+    if (marker === 0xda) {
+      // Start of scan: entropy-coded data follows, which this validator
+      // does not parse; the entry is whole only if the file's last two
+      // bytes are the EOI marker.
+      if (bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) {
+        fail("JPEG stream does not end with the EOI marker");
+      }
+      if (!sawFrame) fail("no start-of-frame segment before the scan data");
+      return;
+    }
+    offset += segmentLength;
+  }
+  fail("no scan data found in JPEG stream");
+}
+
+function validateEntry(bytes: Buffer): void {
+  if (bytes.length > MAX_BYTES) {
+    fail(`file is ${bytes.length} bytes, over the 1 MiB limit`);
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    validateJpeg(bytes);
+  } else {
+    validatePoster(bytes);
+  }
+}
+
 function main(): void {
   const here = dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(join(here, "entry.png"));
-  validatePoster(source);
+  validateEntry(source);
 
   const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
   mkdirSync(outDir, { recursive: true });
